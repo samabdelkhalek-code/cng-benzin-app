@@ -19,11 +19,14 @@ const {
   buildMimitIndex,
   mimitPriceDate,
   nearItaly,
+  italyDiscovery,
+  withItalyDiscovery,
   photonToPlace,
   toPlace,
   rankPlaces,
   clientKey,
   RATE_LIMIT_MAX,
+  MATCH_KM,
   app,
   cacheSet,
   cacheGet,
@@ -539,4 +542,43 @@ test('the rate limit rejects a client once its window is spent', async () => {
   } finally {
     server.close();
   }
+});
+
+// ── Italy as a discovery source ──────────────────────────────────────────────
+// Discovery used to be OSM-only, so every Italian location south of the
+// snapshot's old 45.8°N edge answered 503 whenever Overpass was down.
+
+test('italyDiscovery: returns register stations near an Italian location', () => {
+  const rome = italyDiscovery(41.9028, 12.4964, 30, 'cng');
+  assert.ok(rome.length > 0, 'Rome is covered by the bundled register');
+  assert.ok(
+    rome.every((s) => haversineKm(41.9028, 12.4964, s.lat, s.lng) <= 30),
+    'every station lies inside the radius'
+  );
+  assert.ok(rome.every((s) => s.id.startsWith('mimit-') && s.fuel === 'cng'));
+});
+
+test('italyDiscovery: stays out of the way outside Italy and for petrol', () => {
+  assert.deepEqual(italyDiscovery(52.52, 13.405, 30, 'cng'), [], 'Berlin is not Italy');
+  assert.deepEqual(italyDiscovery(41.9028, 12.4964, 30, 'benzin'), [], 'register is CNG only');
+});
+
+test('withItalyDiscovery: adds register stations without duplicating OSM ones', () => {
+  const [first] = italyDiscovery(41.9028, 12.4964, 30, 'cng');
+  // An OSM entry for the very same forecourt, a few metres off
+  const osm = [{ id: 'osm-node-1', name: 'Eni', lat: first.lat + 0.0005, lng: first.lng, fuel: 'cng' }];
+
+  const merged = withItalyDiscovery(osm, 41.9028, 12.4964, 30, 'cng');
+  assert.ok(merged.length > osm.length, 'register stations are added');
+  assert.equal(merged[0].id, 'osm-node-1', 'the OSM entries stay first');
+  assert.equal(
+    merged.filter((s) => haversineKm(s.lat, s.lng, first.lat, first.lng) < MATCH_KM).length,
+    1,
+    'the duplicate of the OSM station is dropped'
+  );
+});
+
+test('withItalyDiscovery: leaves a non-Italian list untouched', () => {
+  const osm = [{ id: 'osm-node-9', lat: 48.137, lng: 11.575, fuel: 'cng' }];
+  assert.equal(withItalyDiscovery(osm, 48.137, 11.575, 30, 'cng'), osm, 'same array, no copy');
 });

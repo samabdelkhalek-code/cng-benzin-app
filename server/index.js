@@ -308,7 +308,10 @@ app.get('/stations', async (req, res) => {
   if (hit && !hit.stale) return res.json(hit.data);
 
   const refresh = refreshStations(key, lat, lon, radius, normalizedFuel);
-  const fallback = hit?.data?.length ? hit.data : seedStations(lat, lon, radius, normalizedFuel);
+  const cached = hit?.data?.length ? hit.data : seedStations(lat, lon, radius, normalizedFuel);
+  // Italy's official register stands on its own, so it also covers the case
+  // where OSM has nothing at all to fall back on.
+  const fallback = withItalyDiscovery(cached, lat, lon, radius, normalizedFuel);
 
   // Give Overpass a short head start before falling back. A healthy mirror
   // answers in 2-3 s, so this normally returns live data; when every mirror is
@@ -323,7 +326,7 @@ app.get('/stations', async (req, res) => {
       : refresh,
   ]);
 
-  if (stations) return res.json(stations);
+  if (stations) return res.json(withItalyDiscovery(stations, lat, lon, radius, normalizedFuel));
   if (fallback.length) {
     console.warn(`[stations] serving ${fallback.length} fallback stations for ${key}`);
     return res.json(fallback);
@@ -706,6 +709,9 @@ function mimitStations() {
   return hit?.data?.length ? hit.data : mimitSeed;
 }
 
+// Same window the client uses to pair a station with a price (src/services/gibgas.ts)
+const MATCH_KM = 1.0;
+
 // Rough bounding box for Italy incl. South Tyrol; skip the work elsewhere.
 function nearItaly(lat, lon) {
   return Number(lat) >= 35.4 && Number(lat) <= 47.3 && Number(lon) >= 6.5 && Number(lon) <= 18.7;
@@ -716,6 +722,43 @@ function fetchItalyCNG(lat, lon, radiusKm, fuel) {
   return mimitStations().filter(
     (s) => haversineKm(Number(lat), Number(lon), s.lat, s.lng) <= radiusKm
   );
+}
+
+/**
+ * Italian stations as a *discovery* source, not just a price source.
+ *
+ * Discovery was OSM-only, so Italy depended on Overpass twice over: directly,
+ * and through a snapshot whose box stopped at 45.8°N. Whenever Overpass was
+ * down — which is most of the time — every Italian location south of South
+ * Tyrol answered 503, although MIMIT listed dozens of stations in each city
+ * with exact coordinates.
+ *
+ * MIMIT is the ministry's price register: a station appears there because it
+ * declared a Metano price, which operators are legally required to report. For
+ * "does this sell CNG" that is a stronger attestation than the volunteer OSM
+ * tag the two-source rule normally checks, and it is the evidence the rule was
+ * written to demand. Entries OSM also knows keep both sources; the rest stand
+ * on the register alone.
+ */
+function italyDiscovery(lat, lon, radiusKm, fuel) {
+  return fetchItalyCNG(lat, lon, radiusKm, fuel).map((s) => ({
+    id: `mimit-${s.lat.toFixed(5)}-${s.lng.toFixed(5)}`,
+    name: null,
+    address: '',
+    city: '',
+    lat: s.lat,
+    lng: s.lng,
+    openingHours: null,
+    fuel: normalizeFuel(fuel),
+  }));
+}
+
+/** Adds Italian register stations that OSM does not already cover. */
+function withItalyDiscovery(osmStations, lat, lon, radiusKm, fuel) {
+  const extra = italyDiscovery(lat, lon, radiusKm, fuel).filter(
+    (s) => !osmStations.some((o) => haversineKm(o.lat, o.lng, s.lat, s.lng) < MATCH_KM)
+  );
+  return extra.length ? [...osmStations, ...extra] : osmStations;
 }
 
 // ── E-Control (Österreich) ────────────────────────────────────────────────────
@@ -1065,11 +1108,14 @@ module.exports = {
   buildMimitIndex,
   mimitPriceDate,
   nearItaly,
+  italyDiscovery,
+  withItalyDiscovery,
   photonToPlace,
   toPlace,
   rankPlaces,
   clientKey,
   RATE_LIMIT_MAX,
+  MATCH_KM,
   cacheSet,
   cacheGet,
   MAX_CACHE_ENTRIES,

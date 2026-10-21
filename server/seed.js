@@ -23,7 +23,11 @@ const MIRRORS = [
   'https://overpass.openstreetmap.ru/api/interpreter',
 ];
 
-const BBOX = '45.8,5.8,55.1,17.2'; // DE + AT + CH
+// DE + AT + CH + all of Italy down to Sicily. The old southern edge of 45.8
+// cut the snapshot off just below South Tyrol, so whenever Overpass was down
+// every Italian location south of that answered 503 — while MIMIT knew dozens
+// of stations in each of those cities.
+const BBOX = '36.5,6.5,55.1,18.6';
 const FUEL_TAGS = { cng: 'fuel:cng', benzin: 'fuel:octane_95' };
 const MAX_ATTEMPTS = 40;
 const RETRY_DELAY_MS = 8000;
@@ -38,6 +42,19 @@ function buildQuery(tag) {
     `relation["amenity"="fuel"]["${tag}"="yes"](${BBOX}););` +
     'out center tags;'
   );
+}
+
+// A station nothing can price is never shown, because the two-source rule
+// needs a price source to confirm it — carrying those in the snapshot would
+// have tripled its size for entries the app can never display. Petrol prices
+// come from Tankerkönig (DE) and E-Control (AT); CNG is covered everywhere the
+// query reaches, via gibgas, E-Control and the Italian register.
+const PRICED_BENZIN_BOX = { minLat: 46.3, maxLat: 55.1, minLon: 5.8, maxLon: 17.2 }; // DE + AT
+
+function hasPriceSource(fuel) {
+  if (fuel !== 'benzin') return () => true;
+  const b = PRICED_BENZIN_BOX;
+  return (s) => s.lat >= b.minLat && s.lat <= b.maxLat && s.lng >= b.minLon && s.lng <= b.maxLon;
 }
 
 function toStation(el) {
@@ -94,7 +111,7 @@ async function main() {
     console.log(`fetching ${fuel} (${tag}) …`);
     try {
       const elements = await fetchElements(buildQuery(tag));
-      const stations = elements.map(toStation).filter(Boolean);
+      const stations = elements.map(toStation).filter(Boolean).filter(hasPriceSource(fuel));
       seed[fuel] = stations;
       console.log(`  -> ${stations.length} stations with coordinates`);
     } catch (err) {
