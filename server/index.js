@@ -296,13 +296,35 @@ function refreshStations(key, lat, lon, radius, fuel) {
   return task;
 }
 
+function stationCacheKey(lat, lon, radius, fuel) {
+  // Snap to a ~1 km grid so nearby users share one cache entry
+  return `${fuel}_${Number(lat).toFixed(2)}_${Number(lon).toFixed(2)}_${radius}`;
+}
+
+/**
+ * Stations around a point, without ever blocking on Overpass.
+ *
+ * Used by the route planner, which samples a journey at many points: waiting
+ * out the grace window at each one would add minutes to a single plan. The
+ * cache, the snapshot and the Italian register are all local, so this answers
+ * immediately and leaves the refresh running behind it.
+ */
+function stationsNear(lat, lon, radiusKm, fuel) {
+  const radius = Math.min(Math.round(radiusKm), 60);
+  const key = stationCacheKey(lat, lon, radius, fuel);
+  const hit = cacheGet(stationCache, key, STATION_CACHE_TTL);
+  if (hit?.stale) refreshStations(key, lat, lon, radius, fuel);
+
+  const base = hit?.data?.length ? hit.data : seedStations(lat, lon, radius, fuel);
+  return withItalyDiscovery(base, lat, lon, radius, fuel);
+}
+
 app.get('/stations', async (req, res) => {
   const { lat, lon, r = 25, fuel } = req.query;
   if (!lat || !lon) return res.status(400).json({ error: 'lat and lon required' });
   const normalizedFuel = normalizeFuel(fuel);
   const radius = Math.min(Math.round(Number(r) || 25), 60);
-  // Snap to a ~1 km grid so nearby users share one cache entry
-  const key = `${normalizedFuel}_${Number(lat).toFixed(2)}_${Number(lon).toFixed(2)}_${radius}`;
+  const key = stationCacheKey(lat, lon, radius, normalizedFuel);
 
   const hit = cacheGet(stationCache, key, STATION_CACHE_TTL);
   if (hit && !hit.stale) return res.json(hit.data);
@@ -451,7 +473,14 @@ function rankPlaces(features, limit) {
 
   const kept = [];
   for (const place of ranked) {
-    if (kept.some((k) => haversineKm(k.lat, k.lng, place.lat, place.lng) < 3)) continue;
+    // Proximity alone is not enough: a town's boundary centroid and its centre
+    // can sit well over 3 km apart and still be the same answer to the user.
+    const duplicate = kept.some(
+      (k) =>
+        haversineKm(k.lat, k.lng, place.lat, place.lng) < 3 ||
+        (k.label === place.label && k.detail === place.detail)
+    );
+    if (duplicate) continue;
     kept.push(place);
     if (kept.length === limit) break;
   }
@@ -907,17 +936,14 @@ app.get('/ct', async (req, res) => {
 
 // ── /prices: aggregate prices from all sources ────────────────────────────────
 // Returns array of { lat, lng, price, priceDate?, status, source }
-app.get('/prices', async (req, res) => {
-  const { lat, lon, r = 25, fuel, benzinType = 'e5' } = req.query;
-  if (!lat || !lon) return res.status(400).json({ error: 'lat and lon required' });
-  const normalizedFuel = normalizeFuel(fuel);
-  const radius = Math.round(Number(r) || 25);
-
-  // Serve from in-memory cache when available — avoids repeated slow upstream calls
+/**
+ * Aggregates every price source that covers a point, newest-ranked first.
+ * Split out of the /prices route so the route planner can reuse it for each
+ * sample along a journey.
+ */
+async function collectPrices(lat, lon, radius, normalizedFuel, benzinType = 'e5') {
   const cached = readPriceCache(lat, lon, radius, normalizedFuel, benzinType);
-  if (cached) { res.json(cached); return; }
-
-  console.log(`[prices] ${normalizedFuel} around ${lat},${lon} r=${radius}`);
+  if (cached) return cached;
 
   // key = "lat3_lng3" (3dp ≈ 110m grid), value = best price entry
   const priceMap = new Map();
@@ -954,25 +980,258 @@ app.get('/prices', async (req, res) => {
     fetchItalyCNG(lat, lon, radius, normalizedFuel),
   ];
 
-  const [gibgasResult, econtrolPrices, tankerkoenigPrices, italyPrices] =
-    await Promise.allSettled(tasks);
-
-  if (gibgasResult.status === 'fulfilled') {
-    for (const entry of gibgasResult.value) upsert(entry);
-  }
-  if (econtrolPrices.status === 'fulfilled') {
-    for (const entry of econtrolPrices.value) upsert(entry);
-  }
-  if (tankerkoenigPrices.status === 'fulfilled') {
-    for (const entry of tankerkoenigPrices.value) upsert(entry);
-  }
-  if (italyPrices.status === 'fulfilled') {
-    for (const entry of italyPrices.value) upsert(entry);
+  const results = await Promise.allSettled(tasks);
+  for (const r of results) {
+    if (r.status === 'fulfilled') for (const entry of r.value) upsert(entry);
   }
 
   const result = [...priceMap.values()];
   if (result.length > 0) writePriceCache(lat, lon, radius, normalizedFuel, benzinType, result);
-  res.json(result);
+  return result;
+}
+
+app.get('/prices', async (req, res) => {
+  const { lat, lon, r = 25, fuel, benzinType = 'e5' } = req.query;
+  if (!lat || !lon) return res.status(400).json({ error: 'lat and lon required' });
+  const normalizedFuel = normalizeFuel(fuel);
+  const radius = Math.round(Number(r) || 25);
+  res.json(await collectPrices(lat, lon, radius, normalizedFuel, benzinType));
+});
+
+// ── Journey planning ─────────────────────────────────────────────────────────
+//
+// Answers "where do I refuel on the way?" — which needs a route, the stations
+// beside it, and a notion of how far each one pulls you off course.
+
+/**
+ * Pulls a destination out of a Google Maps link.
+ *
+ * Sharing from the Maps app yields a maps.app.goo.gl short link that carries no
+ * coordinates until it is followed, so short forms are resolved first and the
+ * expanded URL re-parsed. Long URLs carry the position in one of several
+ * places; `!3d…!4d` is the place marker itself, while `@` is only the viewport
+ * centre, so the marker wins when both are present.
+ */
+function parseMapsUrl(url) {
+  const u = String(url ?? '');
+  const marker = u.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+  const viewport = u.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
+  const query = u.match(/[?&](?:q|destination|daddr)=(-?\d+\.\d+),\s*(-?\d+\.\d+)/);
+  const hit = marker ?? query ?? viewport;
+
+  let label = null;
+  const place = u.match(/\/maps\/place\/([^/@?]+)/);
+  if (place) {
+    try {
+      label = decodeURIComponent(place[1].replace(/\+/g, ' ')).trim();
+    } catch {
+      label = place[1].replace(/\+/g, ' ').trim();
+    }
+  }
+
+  if (!hit) return label ? { label, lat: null, lng: null } : null;
+  return { label, lat: parseFloat(hit[1]), lng: parseFloat(hit[2]) };
+}
+
+const SHORT_MAPS_HOSTS = /^(maps\.app\.goo\.gl|goo\.gl|g\.co|maps\.google\.[a-z.]+)$/i;
+
+function isMapsUrl(url) {
+  try {
+    const { hostname } = new URL(String(url));
+    return SHORT_MAPS_HOSTS.test(hostname) || /(^|\.)google\.[a-z.]+$/i.test(hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Follows a short link far enough to expose the coordinates it stands for. */
+async function expandMapsUrl(url) {
+  const res = await axios.get(url, {
+    maxRedirects: 5,
+    timeout: 10_000,
+    validateStatus: (code) => code < 500,
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; cng-proxy/2.0)' },
+  });
+  return res.request?.res?.responseUrl || res.request?.path || url;
+}
+
+app.get('/resolve', async (req, res) => {
+  const url = String(req.query.url ?? '').trim();
+  if (!url) return res.status(400).json({ error: 'url required' });
+  if (!isMapsUrl(url)) return res.status(400).json({ error: 'not a Google Maps link' });
+
+  try {
+    let parsed = parseMapsUrl(url);
+    if (!parsed || parsed.lat == null) {
+      parsed = parseMapsUrl(await expandMapsUrl(url)) ?? parsed;
+    }
+    if (!parsed) return res.status(422).json({ error: 'no destination found in that link' });
+
+    // A link that names a place but hides its coordinates still resolves
+    // through the geocoder we already run.
+    if (parsed.lat == null && parsed.label) {
+      const [place] = await searchPhoton(parsed.label, 1).catch(() => []);
+      if (place) return res.json(place);
+      return res.status(422).json({ error: 'could not locate that place' });
+    }
+
+    res.json({
+      label: parsed.label || `${parsed.lat.toFixed(4)}, ${parsed.lng.toFixed(4)}`,
+      detail: 'aus Google Maps',
+      lat: parsed.lat,
+      lng: parsed.lng,
+    });
+  } catch (err) {
+    console.error('[resolve] failed:', err.message);
+    res.status(502).json({ error: 'could not read that link' });
+  }
+});
+
+// OSRM's public server needs no key. Routes are cached because the geometry
+// between two towns does not change.
+const routeCache = new Map();
+const ROUTE_CACHE_TTL = 24 * 60 * 60 * 1000;
+
+async function fetchRoute(fromLat, fromLon, toLat, toLon) {
+  const key = [fromLat, fromLon, toLat, toLon].map((n) => Number(n).toFixed(3)).join('_');
+  const hit = cacheGet(routeCache, key, ROUTE_CACHE_TTL);
+  if (hit && !hit.stale) return hit.data;
+
+  const url =
+    `https://router.project-osrm.org/route/v1/driving/` +
+    `${Number(fromLon)},${Number(fromLat)};${Number(toLon)},${Number(toLat)}` +
+    `?overview=simplified&geometries=geojson`;
+  const { data } = await axios.get(url, {
+    timeout: 15_000,
+    headers: { 'User-Agent': 'cng-app/2.0 (route planning)' },
+  });
+  if (data?.code !== 'Ok' || !data.routes?.length) throw new Error(data?.code || 'no route');
+
+  const r = data.routes[0];
+  const route = {
+    distanceKm: r.distance / 1000,
+    durationMin: r.duration / 60,
+    // GeoJSON is [lon, lat]; the app works in [lat, lng] everywhere else.
+    points: r.geometry.coordinates.map(([lon, lat]) => ({ lat, lng: lon })),
+  };
+  cacheSet(routeCache, key, route);
+  return route;
+}
+
+/**
+ * Walks the route and returns points roughly `stepKm` apart, so a long journey
+ * is sampled evenly rather than wherever OSRM happened to place a vertex.
+ */
+function sampleRoute(points, stepKm) {
+  if (points.length === 0) return [];
+  const out = [points[0]];
+  let since = 0;
+  for (let i = 1; i < points.length; i++) {
+    since += haversineKm(points[i - 1].lat, points[i - 1].lng, points[i].lat, points[i].lng);
+    if (since >= stepKm) {
+      out.push(points[i]);
+      since = 0;
+    }
+  }
+  const last = points[points.length - 1];
+  if (out[out.length - 1] !== last) out.push(last);
+  return out;
+}
+
+/** Shortest distance from a station to the route, and how far along it sits. */
+function routeOffset(points, lat, lng) {
+  let best = Infinity;
+  let along = 0;
+  let travelled = 0;
+  for (let i = 0; i < points.length; i++) {
+    if (i > 0) {
+      travelled += haversineKm(points[i - 1].lat, points[i - 1].lng, points[i].lat, points[i].lng);
+    }
+    const d = haversineKm(lat, lng, points[i].lat, points[i].lng);
+    if (d < best) {
+      best = d;
+      along = travelled;
+    }
+  }
+  return { offsetKm: best, alongKm: along };
+}
+
+app.get('/route', async (req, res) => {
+  const { fromLat, fromLon, toLat, toLon, fuel, benzinType = 'e5' } = req.query;
+  for (const [name, v] of Object.entries({ fromLat, fromLon, toLat, toLon })) {
+    if (v === undefined || Number.isNaN(Number(v))) {
+      return res.status(400).json({ error: `${name} required` });
+    }
+  }
+  const normalizedFuel = normalizeFuel(fuel);
+  const corridorKm = Math.min(Math.max(Number(req.query.corridor) || 10, 1), 30);
+
+  let route;
+  try {
+    route = await fetchRoute(fromLat, fromLon, toLat, toLon);
+  } catch (err) {
+    console.error('[route] OSRM failed:', err.message);
+    return res.status(502).json({ error: `no route found: ${err.message}` });
+  }
+
+  // One lookup per sample would be far too many calls on a long journey, so the
+  // route is sampled at twice the corridor width — close enough that the
+  // circles overlap and nothing beside the road is missed.
+  const stepKm = Math.max(corridorKm * 2, 20);
+  const samples = sampleRoute(route.points, stepKm);
+  const radius = Math.ceil(stepKm);
+
+  const perSample = await Promise.all(
+    samples.map(async (p) => {
+      const [stations, prices] = await Promise.all([
+        stationsNear(p.lat, p.lng, radius, normalizedFuel),
+        collectPrices(p.lat, p.lng, radius, normalizedFuel, benzinType).catch(() => []),
+      ]);
+      return { stations, prices };
+    })
+  );
+
+  const prices = perSample.flatMap((s) => s.prices);
+  const seen = new Map();
+
+  for (const station of perSample.flatMap((s) => s.stations)) {
+    const { offsetKm, alongKm } = routeOffset(route.points, station.lat, station.lng);
+    if (offsetKm > corridorKm) continue;
+
+    // The same two-source rule the list screen applies: a station counts only
+    // when a price source confirms it.
+    const match = prices.find((p) => haversineKm(station.lat, station.lng, p.lat, p.lng) < MATCH_KM);
+    if (!match) continue;
+
+    const key = `${station.lat.toFixed(4)}_${station.lng.toFixed(4)}`;
+    const existing = seen.get(key);
+    if (existing && existing.offsetKm <= offsetKm) continue;
+
+    seen.set(key, {
+      id: station.id,
+      name: station.name,
+      address: station.address,
+      city: station.city,
+      lat: station.lat,
+      lng: station.lng,
+      openingHours: station.openingHours ?? null,
+      price: match.price ?? null,
+      priceDate: match.priceDate ?? null,
+      status: match.status ?? 'active',
+      source: match.source,
+      offsetKm: Math.round(offsetKm * 10) / 10,
+      // Leaving the route and rejoining it, which is what the stop really costs
+      detourKm: Math.round(offsetKm * 2 * 10) / 10,
+      alongKm: Math.round(alongKm),
+    });
+  }
+
+  const stations = [...seen.values()].sort((a, b) => a.alongKm - b.alongKm);
+  res.json({
+    route: { distanceKm: route.distanceKm, durationMin: route.durationMin, points: route.points },
+    corridorKm,
+    stations,
+  });
 });
 
 app.get('/health', (_req, res) =>
@@ -1109,6 +1368,11 @@ module.exports = {
   mimitPriceDate,
   nearItaly,
   italyDiscovery,
+  stationsNear,
+  parseMapsUrl,
+  isMapsUrl,
+  sampleRoute,
+  routeOffset,
   withItalyDiscovery,
   photonToPlace,
   toPlace,

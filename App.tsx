@@ -9,16 +9,18 @@ import { FUEL_META } from './src/services/gibgas';
 import { useAppStore } from './src/store/useAppStore';
 import StationList from './src/screens/PriceScreen';
 import MapScreen from './src/screens/MapScreen';
+import RouteScreen from './src/screens/RouteScreen';
 import InfoScreen from './src/screens/InfoScreen';
 
 const queryClient = new QueryClient();
 
-type Tab = 'list' | 'map' | 'info';
+type Tab = 'list' | 'route' | 'map' | 'info';
 
 function TabBar({ activeTab, onSelect, accent }: { activeTab: Tab; onSelect: (t: Tab) => void; accent: string }) {
   const insets = useSafeAreaInsets();
   const items: { key: Tab; label: string }[] = [
     { key: 'list', label: 'Liste' },
+    { key: 'route', label: 'Route' },
     { key: 'map', label: 'Karte' },
     { key: 'info', label: 'Info' },
   ];
@@ -51,6 +53,7 @@ function AppContent() {
   const renderScreen = () => {
     switch (activeTab) {
       case 'list': return <StationList />;
+      case 'route': return <RouteScreen />;
       case 'map': return <MapScreen />;
       case 'info': return <InfoScreen />;
       default: return <StationList />;

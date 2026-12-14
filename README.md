@@ -20,6 +20,8 @@ Der Preis dafür: Die Liste ist kürzer als bei anderen Apps. Das ist Absicht.
 ## Features
 
 - Ortssuche mit Vorschlägen schon während des Tippens („Brunec" findet Bruneck)
+- **Routen-Tab:** Ziel eingeben oder einen Google-Maps-Link einfügen — die App
+  zeigt die Station mit dem geringsten Umweg und die günstigste auf der Strecke
 - Umkreissuche mit 10 / 20 / 50 km
 - Getrennte Tabs für CNG (€/kg) und Benzin (€/L), jeweils mit eigener Akzentfarbe
 - Benzinsorten E5, E10 und Diesel
@@ -38,6 +40,7 @@ Der Preis dafür: Die Liste ist kürzer als bei anderen Apps. Das ist Absicht.
 | Tankerkönig (MTS-K) | Benzinpreise | DE |
 | E-Control | Preise | AT |
 | Photon / Nominatim | Ortssuche | alle |
+| OSRM | Routenberechnung | alle |
 
 Alle Abrufe laufen über den Proxy in `server/`, nie direkt aus dem Browser —
 sonst wären weder Nutzungsbedingungen (Nominatim erlaubt eine Anfrage pro

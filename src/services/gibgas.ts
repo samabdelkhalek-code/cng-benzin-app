@@ -504,3 +504,75 @@ export async function searchPlaces(query: string, signal?: AbortSignal): Promise
   });
   return Array.isArray(data) ? data : [];
 }
+
+// ── Journey planning ─────────────────────────────────────────────────────────
+
+/** A station beside the route, with what stopping there actually costs. */
+export interface RouteStation {
+  id: string;
+  name: string | null;
+  address: string;
+  city: string;
+  lat: number;
+  lng: number;
+  openingHours: string | null;
+  price: number | null;
+  priceDate: string | null;
+  status: Station['status'];
+  source: string;
+  /** Straight-line distance from the route. */
+  offsetKm: number;
+  /** Leaving the route and rejoining it — roughly twice the offset. */
+  detourKm: number;
+  /** How far into the journey the station sits. */
+  alongKm: number;
+}
+
+export interface RoutePlan {
+  route: { distanceKm: number; durationMin: number; points: { lat: number; lng: number }[] };
+  corridorKm: number;
+  stations: RouteStation[];
+}
+
+/** True for anything that looks like a pasted Google Maps link. */
+export function looksLikeMapsUrl(text: string): boolean {
+  return /^https?:\/\/\S*(google\.[a-z.]+\/maps|maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(text.trim());
+}
+
+/**
+ * Turns a shared Google Maps link into a destination. Sharing from the Maps app
+ * produces a short link with no coordinates in it, so the proxy follows it and
+ * reads the place marker from the expanded URL.
+ */
+export async function resolveMapsUrl(url: string, signal?: AbortSignal): Promise<Place> {
+  const { data } = await axios.get<Place>(`${PROXY_BASE}/resolve`, {
+    params: { url: url.trim() },
+    timeout: 15_000,
+    signal,
+  });
+  return data;
+}
+
+export async function planRoute(
+  from: { latitude: number; longitude: number },
+  to: Place,
+  fuel: FuelType,
+  benzinType: BenzinType,
+  corridorKm: number,
+  signal?: AbortSignal
+): Promise<RoutePlan> {
+  const { data } = await axios.get<RoutePlan>(`${PROXY_BASE}/route`, {
+    params: {
+      fromLat: from.latitude.toFixed(6),
+      fromLon: from.longitude.toFixed(6),
+      toLat: to.lat.toFixed(6),
+      toLon: to.lng.toFixed(6),
+      fuel,
+      benzinType,
+      corridor: corridorKm,
+    },
+    timeout: 60_000,
+    signal,
+  });
+  return data;
+}

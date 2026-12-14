@@ -19,6 +19,10 @@ const {
   buildMimitIndex,
   mimitPriceDate,
   nearItaly,
+  parseMapsUrl,
+  isMapsUrl,
+  sampleRoute,
+  routeOffset,
   italyDiscovery,
   withItalyDiscovery,
   photonToPlace,
@@ -581,4 +585,84 @@ test('withItalyDiscovery: adds register stations without duplicating OSM ones', 
 test('withItalyDiscovery: leaves a non-Italian list untouched', () => {
   const osm = [{ id: 'osm-node-9', lat: 48.137, lng: 11.575, fuel: 'cng' }];
   assert.equal(withItalyDiscovery(osm, 48.137, 11.575, 30, 'cng'), osm, 'same array, no copy');
+});
+
+// ── Google Maps links ────────────────────────────────────────────────────────
+
+test('parseMapsUrl: prefers the place marker over the viewport centre', () => {
+  // !3d/!4d is the pin itself; @ is only where the map happens to be centred
+  const url =
+    'https://www.google.com/maps/place/Verona,+VR,+Italien/@45.4383842,10.9916215,13z/' +
+    'data=!3m1!4b1!4m6!3m5!1s0x0!8m2!3d45.4408474!4d10.9915841';
+  const out = parseMapsUrl(url);
+  assert.equal(out.lat, 45.4408474, 'the marker wins');
+  assert.equal(out.lng, 10.9915841);
+  assert.equal(out.label, 'Verona, VR, Italien');
+});
+
+test('parseMapsUrl: falls back to the viewport when no marker is present', () => {
+  const out = parseMapsUrl('https://www.google.com/maps/@48.137,11.575,12z');
+  assert.equal(out.lat, 48.137);
+  assert.equal(out.lng, 11.575);
+  assert.equal(out.label, null);
+});
+
+test('parseMapsUrl: reads coordinates from query parameters', () => {
+  for (const key of ['q', 'destination', 'daddr']) {
+    const out = parseMapsUrl(`https://maps.google.com/maps?${key}=46.7963,11.9355`);
+    assert.equal(out.lat, 46.7963, `${key} is understood`);
+    assert.equal(out.lng, 11.9355);
+  }
+});
+
+test('parseMapsUrl: a short link yields a name at most, never coordinates', () => {
+  assert.equal(parseMapsUrl('https://maps.app.goo.gl/abc123'), null);
+  assert.equal(parseMapsUrl(''), null);
+});
+
+test('parseMapsUrl: decodes an escaped place name', () => {
+  const out = parseMapsUrl('https://www.google.com/maps/place/Schw%C3%A4bisch+Gm%C3%BCnd/@48.8,9.8,12z');
+  assert.equal(out.label, 'Schwäbisch Gmünd');
+});
+
+test('isMapsUrl: accepts Google and its short hosts, rejects the rest', () => {
+  assert.ok(isMapsUrl('https://maps.app.goo.gl/abc'));
+  assert.ok(isMapsUrl('https://www.google.com/maps/place/Verona'));
+  assert.ok(isMapsUrl('https://maps.google.de/?q=1,2'));
+  assert.equal(isMapsUrl('https://example.com/maps'), false);
+  assert.equal(isMapsUrl('nonsense'), false);
+});
+
+// ── Route geometry ───────────────────────────────────────────────────────────
+
+// A straight line north from Munich, one point roughly every 11 km
+const line = Array.from({ length: 10 }, (_, i) => ({ lat: 48.0 + i * 0.1, lng: 11.5 }));
+
+test('sampleRoute: thins a route to roughly the requested spacing', () => {
+  const sparse = sampleRoute(line, 50);
+  assert.ok(sparse.length < line.length, 'fewer points than the input');
+  assert.deepEqual(sparse[0], line[0], 'the start is kept');
+  assert.deepEqual(sparse[sparse.length - 1], line[line.length - 1], 'and so is the destination');
+
+  for (let i = 1; i < sparse.length - 1; i++) {
+    const gap = haversineKm(sparse[i - 1].lat, sparse[i - 1].lng, sparse[i].lat, sparse[i].lng);
+    assert.ok(gap >= 40, `gap of ${gap.toFixed(0)} km is near the 50 km step`);
+  }
+});
+
+test('sampleRoute: a tight step keeps every point, and empty input is safe', () => {
+  assert.equal(sampleRoute(line, 1).length, line.length);
+  assert.deepEqual(sampleRoute([], 10), []);
+});
+
+test('routeOffset: measures distance from the route and progress along it', () => {
+  const onRoute = routeOffset(line, 48.5, 11.5);
+  assert.ok(onRoute.offsetKm < 1, 'a station on the line has no offset');
+  assert.ok(onRoute.alongKm > 50 && onRoute.alongKm < 60, 'and sits halfway in');
+
+  const beside = routeOffset(line, 48.5, 11.65);
+  assert.ok(beside.offsetKm > 9 && beside.offsetKm < 13, 'roughly 11 km to the side');
+
+  const atStart = routeOffset(line, 48.0, 11.5);
+  assert.ok(atStart.alongKm < 1, 'the start is at km 0');
 });

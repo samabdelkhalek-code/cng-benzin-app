@@ -30,7 +30,18 @@ proxy (`server/`) that every upstream call goes through.
 holds radius, fuel and petrol grade → `useStations` in `src/services/gibgas.ts`
 (despite the name it owns all fetching, caching and the verification merge) →
 `PriceScreen` renders the list. `MapScreen` reads the same hook, so both views
-always agree.
+always agree. `RouteScreen` is the exception: journey planning needs the whole
+corridor at once, so `/route` does the work server-side and it renders that
+reply directly.
+
+**Journey planning** (`/route`): OSRM (public, keyless) returns the geometry,
+which is sampled at twice the corridor width so the lookup circles overlap;
+`stationsNear` and `collectPrices` run per sample, then `routeOffset` gives each
+station its distance from the route. Detour is reported as twice that offset —
+leaving the road and rejoining it — and the UI's "Umweg max." chip is halved
+before it reaches the server, which filters on the offset. A destination can be
+a place name or a pasted Google Maps link; `/resolve` follows short links and
+prefers the `!3d/!4d` place marker over the `@` viewport centre.
 
 **The two-source rule is the core invariant.** A station is listed only when two
 independent sources confirm it: an OSM `fuel:cng` / `fuel:octane_95` tag **and**
@@ -56,6 +67,7 @@ fix took the same shape, and a new source should follow it:
 | Nominatim | 1 req/s policy; matches whole terms only | capped serialised queue; Photon handles type-ahead |
 | Tankerkönig | demo key returns one placeholder price | price withheld; a rejected real key falls back to demo (stations only) |
 | clever-tanken | 404 everywhere | removed |
+| OSRM | public demo server, no SLA | routes cached 24 h; a failure surfaces as "no route" rather than an empty screen |
 
 Clients cache for 20 minutes, so answering from a snapshot when live data was
 available pins stale results for a whole session — hence the grace window rather
