@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Platform, TouchableOpacity } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useLocation } from './src/hooks/useLocation';
+import { useShareTarget } from './src/hooks/useShareTarget';
+import { useLinkTarget } from './src/hooks/useLinkTarget';
 import { FUEL_META } from './src/services/gibgas';
 import { useAppStore } from './src/store/useAppStore';
 import StationList from './src/screens/PriceScreen';
@@ -44,8 +46,17 @@ function TabBar({ activeTab, onSelect, accent }: { activeTab: Tab; onSelect: (t:
 
 function AppContent() {
   const { status } = useLocation();
+  useShareTarget();
+  useLinkTarget();
   const selectedFuel = useAppStore((s) => s.selectedFuel);
+  const sharedDestination = useAppStore((s) => s.sharedDestination);
   const [activeTab, setActiveTab] = useState<Tab>('list');
+
+  // A destination arriving from outside is the whole point of the Route tab,
+  // so open it rather than leaving the result hidden behind a tab bar.
+  useEffect(() => {
+    if (sharedDestination) setActiveTab('route');
+  }, [sharedDestination]);
   const ready = status === 'approximate' || status === 'precise';
   const fuelLabel = FUEL_META[selectedFuel].label;
   const accent = FUEL_META[selectedFuel].accent;

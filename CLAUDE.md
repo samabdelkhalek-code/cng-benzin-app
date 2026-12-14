@@ -93,6 +93,12 @@ actually works, not merely whether one is set.
 - `RATE_LIMIT_MAX` (default 120/min per IP) guards the unauthenticated proxy.
 - The web map is Leaflet, the native one react-native-maps — `StationMap`
   resolves per platform, so a map change usually means touching both files.
+- `useShareTarget` is split the same way: Android's share sheet sends
+  ACTION_SEND, which `expo-linking` never sees, so the native file uses
+  `expo-share-intent` while the web file is a no-op — importing the native
+  module on web breaks the bundle. `expo-share-intent` is pinned to 5.1.1
+  because 6+ requires Expo 55. Plugin changes in `app.json` need a fresh
+  `expo prebuild`.
 
 ## User preferences
 

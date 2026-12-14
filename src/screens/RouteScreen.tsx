@@ -51,9 +51,14 @@ function navigateTo(lat: number, lng: number) {
 function DestinationInput({
   accent,
   onPick,
+  incomingUrl,
+  onConsumeIncoming,
 }: {
   accent: string;
   onPick: (place: Place) => void;
+  /** A link shared into the app from Android, resolved like a pasted one. */
+  incomingUrl: string | null;
+  onConsumeIncoming: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Place[]>([]);
@@ -83,6 +88,14 @@ function DestinationInput({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A share arrives as a URL, not as typing, so it is written into the field
+  // and then takes the same path a paste would.
+  useEffect(() => {
+    if (!incomingUrl) return;
+    setQuery(incomingUrl);
+    onConsumeIncoming();
+  }, [incomingUrl, onConsumeIncoming]);
 
   useEffect(() => {
     const q = query.trim();
@@ -259,7 +272,14 @@ function Row({ station, unit, accent }: { station: RouteStation; unit: string; a
 // ── Screen ───────────────────────────────────────────────────────────────────
 
 export default function RouteScreen() {
-  const { userLocation, searchLocation, selectedFuel, selectedBenzinType } = useAppStore();
+  const {
+    userLocation,
+    searchLocation,
+    selectedFuel,
+    selectedBenzinType,
+    sharedDestination,
+    setSharedDestination,
+  } = useAppStore();
   const start = searchLocation
     ? { latitude: searchLocation.latitude, longitude: searchLocation.longitude }
     : userLocation;
@@ -272,6 +292,7 @@ export default function RouteScreen() {
 
   const meta = FUEL_META[selectedFuel];
   const accent = meta.accent;
+  const clearShared = useCallback(() => setSharedDestination(null), [setSharedDestination]);
 
   useEffect(() => {
     if (!start || !destination) return;
@@ -308,7 +329,12 @@ export default function RouteScreen() {
 
   return (
     <ScrollView style={s.root} contentContainerStyle={s.content}>
-      <DestinationInput accent={accent} onPick={setDestination} />
+      <DestinationInput
+        accent={accent}
+        onPick={setDestination}
+        incomingUrl={sharedDestination}
+        onConsumeIncoming={clearShared}
+      />
 
       {!start && <Text style={s.hint}>Standort wird noch ermittelt…</Text>}
 

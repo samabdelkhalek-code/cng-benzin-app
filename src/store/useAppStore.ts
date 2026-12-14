@@ -18,12 +18,15 @@ interface AppState {
   selectedFuel: FuelType;
   selectedBenzinType: BenzinType;
   filterOpen: boolean;
+  /** A destination handed in from outside — an Android share or a tapped link. */
+  sharedDestination: string | null;
   setUserLocation: (loc: { latitude: number; longitude: number }) => void;
   setSearchLocation: (loc: SearchLocation | null) => void;
   setSelectedRadius: (r: Radius) => void;
   setSelectedFuel: (fuel: FuelType) => void;
   setSelectedBenzinType: (t: BenzinType) => void;
   setFilterOpen: (open: boolean) => void;
+  setSharedDestination: (url: string | null) => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -33,10 +36,12 @@ export const useAppStore = create<AppState>((set) => ({
   selectedFuel: 'cng',
   selectedBenzinType: 'e5',
   filterOpen: false,
+  sharedDestination: null,
   setUserLocation: (loc) => set({ userLocation: loc }),
   setSearchLocation: (loc) => set({ searchLocation: loc }),
   setSelectedRadius: (r) => set({ selectedRadius: r }),
   setSelectedFuel: (fuel) => set({ selectedFuel: fuel }),
   setSelectedBenzinType: (t) => set({ selectedBenzinType: t }),
   setFilterOpen: (open) => set({ filterOpen: open }),
+  setSharedDestination: (url) => set({ sharedDestination: url }),
 }));

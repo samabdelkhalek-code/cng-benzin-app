@@ -189,7 +189,12 @@ async function queryOverpassDirect(
             params: { data: q },
             timeout: 28000,
             signal: controller.signal,
-            headers: { 'User-Agent': 'CNG-App/2.0 (Mobile; discovery)' },
+            // No User-Agent: browsers forbid setting it and log a refusal for
+            // every mirror. The proxy identifies itself properly; this path is
+            // only the fallback for when the proxy itself is unreachable.
+            ...(Platform.OS === 'web'
+              ? {}
+              : { headers: { 'User-Agent': 'CNG-App/2.0 (Mobile; discovery)' } }),
           })
           .then(({ data }) => {
             if (!data || !data.elements) throw new Error('Invalid Overpass response');
