@@ -92,7 +92,11 @@ actually works, not merely whether one is set.
   before committing from inside it — commits made there never reach the app.
 - `RATE_LIMIT_MAX` (default 120/min per IP) guards the unauthenticated proxy.
 - The web map is Leaflet, the native one react-native-maps — `StationMap`
-  resolves per platform, so a map change usually means touching both files.
+  resolves per platform, so a map change usually means touching both files. It
+  takes an optional `route` (draws the line and frames it instead of centring on
+  the user) and `colorFor`, which the Route tab uses to mark the cheapest green
+  and the least-detour red; highlighted pins also get a white ring, because on
+  the Benzin tab the accent is itself green.
 - `useShareTarget` is split the same way: Android's share sheet sends
   ACTION_SEND, which `expo-linking` never sees, so the native file uses
   `expo-share-intent` while the web file is a no-op — importing the native

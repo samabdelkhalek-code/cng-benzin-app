@@ -23,9 +23,15 @@ import {
   type RouteStation,
 } from '../services/gibgas';
 import { useAppStore } from '../store/useAppStore';
+import StationMap from '../components/StationMap';
+import type { Station } from '../services/gibgas';
 import { fmtOpeningHours } from '../utils/openingHours';
 
 const CORRIDOR_OPTIONS = [5, 10, 20];
+// Deliberately not the fuel accent: these two mean "cheapest" and "closest",
+// not "CNG" or "Benzin", so they must read the same on both tabs.
+const CHEAPEST_COLOUR = '#22C55E';
+const NEAREST_COLOUR = '#EF4444';
 
 function fmtPrice(p: number): string {
   return p.toFixed(3).replace('.', ',');
@@ -327,6 +333,32 @@ export default function RouteScreen() {
     ? priced.reduce((a, b) => (a.price! <= b.price! ? a : b))
     : null;
 
+  // The map speaks Station; a route station carries extra fields and lacks the
+  // two the map reads, so it is adapted here rather than widening the type.
+  const mapStations: Station[] = (plan?.stations ?? []).map((st) => ({
+    id: st.id,
+    name: st.name ?? 'Tankstelle',
+    address: st.address,
+    city: st.city,
+    lat: st.lat,
+    lng: st.lng,
+    price: st.price,
+    openingHours: st.openingHours,
+    verified: true,
+    status: st.status,
+    priceDate: st.priceDate,
+    fuel: selectedFuel,
+  }));
+
+  const colorFor = useCallback(
+    (st: Station) => {
+      if (cheapest && st.id === cheapest.id) return CHEAPEST_COLOUR;
+      if (nearest && st.id === nearest.id) return NEAREST_COLOUR;
+      return undefined;
+    },
+    [cheapest, nearest]
+  );
+
   return (
     <ScrollView style={s.root} contentContainerStyle={s.content}>
       <DestinationInput
@@ -369,11 +401,49 @@ export default function RouteScreen() {
             {destination?.label}
           </Text>
 
+          {plan.stations.length > 0 && start && (
+            <>
+              <View style={s.map}>
+                <StationMap
+                  userLat={start.latitude}
+                  userLng={start.longitude}
+                  stations={mapStations}
+                  route={plan.route.points}
+                  colorFor={colorFor}
+                />
+              </View>
+              <View style={s.legend}>
+                <View style={s.legendItem}>
+                  <View style={[s.swatch, { backgroundColor: CHEAPEST_COLOUR }]} />
+                  <Text style={s.legendTxt}>günstigste</Text>
+                </View>
+                <View style={s.legendItem}>
+                  <View style={[s.swatch, { backgroundColor: NEAREST_COLOUR }]} />
+                  <Text style={s.legendTxt}>geringster Umweg</Text>
+                </View>
+                <View style={s.legendItem}>
+                  <View style={[s.swatch, { backgroundColor: accent }]} />
+                  <Text style={s.legendTxt}>weitere</Text>
+                </View>
+              </View>
+            </>
+          )}
+
           {nearest && cheapest && (
             <View style={s.picks}>
-              <Pick label="GERINGSTER UMWEG" station={nearest} unit={meta.unit} colour="#60A5FA" />
+              <Pick
+                label="GERINGSTER UMWEG"
+                station={nearest}
+                unit={meta.unit}
+                colour={NEAREST_COLOUR}
+              />
               {cheapest.id !== nearest.id && (
-                <Pick label="GÜNSTIGSTE" station={cheapest} unit={meta.unit} colour={accent} />
+                <Pick
+                  label="GÜNSTIGSTE"
+                  station={cheapest}
+                  unit={meta.unit}
+                  colour={CHEAPEST_COLOUR}
+                />
               )}
             </View>
           )}
@@ -445,6 +515,12 @@ const s = StyleSheet.create({
   error: { color: '#EF4444', fontSize: 13, lineHeight: 19 },
   summary: { color: '#AAA', fontSize: 13, fontWeight: '600' },
   listTitle: { color: '#666', fontSize: 12, marginTop: 4 },
+
+  map: { height: 280, borderRadius: 10, overflow: 'hidden', backgroundColor: '#161616' },
+  legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 14, paddingHorizontal: 2 },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  swatch: { width: 10, height: 10, borderRadius: 3 },
+  legendTxt: { color: '#777', fontSize: 11 },
 
   picks: { flexDirection: 'row', gap: 10 },
   pick: { flex: 1, borderWidth: 1, borderRadius: 10, padding: 11, backgroundColor: '#161616' },
